@@ -1,0 +1,920 @@
+---
+title: "Text as Data"
+subtitle: "Sentiment Analysis based on Different Methods"  
+author: "Chen Ting"
+output: html_document
+editor_options: 
+  chunk_output_type: inline
+---
+
+# Preview of today
+
+The following is a preview over the content of today
+1. Load in corpus data  
+2. Sentiment analysis  
+  2.1 Dictionary approach based on DFM  
+  2.2 Dictionary approach based on weighted DFM (tf-idf)  
+  2.3 Semi-supervised approach  
+  2.4 Word embedding approach (GloVe)  
+
+## Prepare the Enviornment  
+
+```{r setup, include=TRUE}
+knitr::opts_chunk$set(
+	echo = TRUE,
+	message = FALSE,
+	warning = FALSE
+)
+# clear the working environment
+rm(list=ls())
+
+# set up the working directory 
+dirname(rstudioapi::getActiveDocumentContext()$path) -> wd_path
+setwd(wd_path)
+
+```
+
+## Prepare packages  
+
+```{r message=FALSE, warning=FALSE}
+#library(remotes)
+#remotes::install_github("quanteda/quanteda.sentiment")
+#remotes::install_github("ricompute/ricomisc")
+#remotes::install_github("quanteda/quanteda.dictionaries")
+
+library(pacman)
+p_load("tidyverse", "ggplot2", "lubridate", "quanteda", "quanteda.sentiment", "quanteda.textplots", "quanteda.dictionaries" ,"ricomisc")
+
+
+```
+
+
+## 1. Load in corpus data  
+
+In `quanteda`, corpus is stored as Large Corpus object.  
+
+```{r message=FALSE, warning=FALSE}
+
+corp <- readRDS(url("https://bit.ly/2GZwLcN", "rb"))
+
+
+```
+
+### Tokenization  
+**Tokenization** is the splitting of a raw character string into individual elements of interest: words, numbers, punctuation. Often we may strip out all non-alphanumeric or non-alphabetic elements.  
+
+```{r message=FALSE, warning=FALSE}
+corp %>% 
+  #corpus_reshape("sentences") %>% 
+  tokens(tolower = TRUE,
+         remove_punct = TRUE,
+         remove_symbols = TRUE,
+         remove_numbers = TRUE,
+         remove_url = TRUE) %>% 
+  tokens_remove(stopwords("en"), padding = TRUE) -> toks
+```
+
+### Generate DFM (or DTM)  
+
+```{r message=FALSE, warning=FALSE}
+toks %>% 
+  dfm() %>%
+  dfm_remove("") %>% 
+  dfm_select("^\\p{L}+$", valuetype = "regex", min_nchar = 2) %>% 
+  dfm_trim(min_termfreq = 5)  %>% 
+  dfm_wordstem() -> dfm
+```
+
+
+### Wordcloud  
+
+```{r message=FALSE, warning=FALSE}
+
+freqs <- colSums(dfm)
+words <- colnames(dfm)
+
+wordlist <- data.frame(words, freqs)
+
+library(wordcloud2)
+wordcloud2(wordlist, size=0.5, shape="circle")
+
+```
+
+### Plot the frequency of the top 50 words in the Guardian corpus  
+
+```{r message=FALSE, warning=FALSE}
+p_load("quanteda.textstats")
+
+textstat_frequency(dfm, n = 50) -> feature_dfm
+
+fct_reorder(feature_dfm$feature, feature_dfm$frequency, .desc=F) -> feature_dfm$feature
+
+feature_dfm %>% 
+  ggplot(aes(x=feature, y=frequency)) +
+  geom_point()+
+  theme_minimal()+
+  theme(panel.grid.minor = element_blank()) +
+  coord_flip()
+  
+```
+
+### Generate weighted DTM (tf-idf)  
+
+```{r message=FALSE, warning=FALSE}
+dfm_tfidf(dfm)-> dfmW
+```
+
+```{r message=FALSE, warning=FALSE}
+
+textstat_frequency(dfmW, n = 50, force = TRUE) -> feature_dfmW
+
+fct_reorder(feature_dfmW$feature, feature_dfmW$frequency, .desc=F) -> feature_dfmW$feature
+
+feature_dfmW %>% 
+  ggplot(aes(x=feature, y=frequency)) +
+  geom_point()+
+  theme_minimal()+
+  theme(panel.grid.minor = element_blank()) +
+  coord_flip()
+  
+```
+
+## 2. Sentiment analysis  
+
+### How to classify document?  
+
+- Classification problem: Known categories/outcomes  
+  - Example: sentiment analysis; each document is mapped to either of the three category: Positive, negative, or neutral  
+
+- Dictionary method: Deterministic   
+- Supervised method: Probabilistic  
+  - Linear/logistic regression  
+  - decision tree/random forests  
+  - SVM  
+  - Neural networks and deep learning  
+  - boosting  
+
+- Unknown categories/outcome -> unsupervised approach  
+
+### 2.1 Dictionary approach  
+
+- Classifying documents when categories are known:  
+  - Lists of words that correspond to each category:  
+    - Positive or negative, for sentiment  
+    - Sad, happy, angry, anxious... for emotions  
+    - Insight, causation, discrepancy, tentative... for cognitive processes  
+    - Sexism, homophobia, xenophobia, racism... for hate speech many others: see LIWC, VADER, SentiStrength, LexiCoder...  
+  - Count number of times they appear in each document  
+  - Normalize by document length (optional)  
+  - Validate, validate, validate.  
+    - Check sensitivity of results to exclusion of specific words  
+    - Code a few documents manually and see if dictionary
+prediction aligns with human coding of document  
+
+#### More Specifically  
+
+- We have a set of key words, with attendant scores:  
+
+-> the relative rate of occurrence of these terms tells us about the overall tone or category that the document should be placed in  
+
+- i.e. for document $i$ and words $m=1,..., M$ in the dictionary  
+
+$$
+tone \:\: of \:\: document \:\: i = \sum^{M}_{m=1}\frac{S_m W_{im}}{N_i} 
+$$
+
+  - where $s_m$ is the score of word $m$  
+  - and $w_{im}$ is the number of occurrences of the $m$th dictionary word in the document $i$  
+  - and $N_i$ is the total number of all dictionary words in the document  
+
+#### by DFM    
+
+```{r}
+data(data_dictionary_geninqposneg) 
+
+data_dictionary_geninqposneg
+
+```
+
+```{r}
+pos.words <- data_dictionary_geninqposneg[['positive']]
+
+neg.words <- data_dictionary_geninqposneg[['negative']]
+
+# a look at a random sample of positive and negative words
+sample(pos.words, 10)
+sample(neg.words, 10)
+```
+
+```{r message=FALSE, warning=FALSE}
+# number of positive terms in docs  
+positive_terms_in_dfm <- intersect(colnames(dfm), pos.words)
+
+counts_positive <- rowSums(dfm[, positive_terms_in_dfm])
+
+# number of negative terms in docs  
+negative_terms_in_dfm <- intersect(colnames(dfm), neg.words)
+
+counts_negative <- rowSums(dfm[, negative_terms_in_dfm])
+
+# sentiment score as absolute difference in counts, by docs 
+freq_score <- data.frame(
+  positive = counts_positive ,
+  negative = counts_negative ,
+  score_freq = (counts_positive - counts_negative))
+
+freq_score %>% 
+  mutate(doc_id = rownames(freq_score)) %>% 
+  left_join(dfm@docvars, by = c("doc_id" = "docname_")) %>% 
+  dplyr::select(doc_id, score_freq, date)-> freq_score
+
+```
+
+#### plot sentiment score (absolute difference in counts) by date  
+
+```{r message=FALSE, warning=FALSE}
+ggplot(freq_score, aes(x=date, y=score_freq)) +
+  geom_point(alpha=0.1)+
+  geom_smooth(span=0.01, se=F)+
+  ylim(-100, 100)+
+  theme_minimal()
+```
+Or fraction difference, which normalize the absoluate differences by the total counts
+
+```{r message=FALSE, warning=FALSE}
+# total number of terms  
+counts_all_terms <- rowSums(dfm)
+
+# sentiment score as fraction difference, by docs 
+relative_freq_score <- data.frame(
+  positive = counts_positive / counts_all_terms,
+  negative = counts_negative / counts_all_terms,
+  score_refreq = (counts_positive - counts_negative) / counts_all_terms)
+
+
+relative_freq_score %>% 
+  mutate(doc_id = rownames(relative_freq_score)) %>% 
+  left_join(dfm@docvars, by = c("doc_id" = "docname_")) %>% 
+  dplyr::select(doc_id, score_refreq, date)-> relative_freq_score
+
+```
+
+#### plot sentiment score (fraction differences) by date  
+
+```{r message=FALSE, warning=FALSE}
+ggplot(relative_freq_score, aes(x=date, y=score_refreq)) +
+  geom_point(alpha=0.1)+
+  geom_smooth(span=0.1, se=F)+
+  ylim(-0.1, 0.1)+
+  theme_minimal()
+```
+
+
+Or follow the Fightin Words logical path and look at the log ratio:    
+
+```{r message=FALSE, warning=FALSE}
+# sentiment score as log ratio, by docs 
+logratio_score <- data.frame(
+  positive = counts_positive ,
+  negative = counts_negative ,
+  score_logratio =  log(counts_positive+1) - log(counts_negative +1))
+
+logratio_score %>% 
+  mutate(doc_id = rownames(logratio_score)) %>% 
+  left_join(dfm@docvars, by = c("doc_id" = "docname_")) -> logratio_score
+
+ggplot(logratio_score, aes(x=date, y=score_logratio)) +
+  geom_point(alpha=0.1)+
+  geom_smooth(span=0.1, se=F)+
+  ylim(-2, 2)+
+  theme_minimal()
+
+```
+
+The logratio measure is correlated with the fraction measure at .99; there are more substantial differences when the fractions involved are more extreme.  
+
+An advantage of the log ratio is that we can remove the base rates if that’s a desirable thing to do.  
+
+```{r message=FALSE, warning=FALSE}
+# sentiment score as relative log ratio, by docs 
+total_counts_positive <- sum(counts_positive+1)
+total_counts_negative <- sum(counts_negative+1)
+
+rellogratio_score <- data.frame(
+  positive = counts_positive ,
+  negative = counts_negative ,
+  score_rellogratio =  (log(counts_positive+1) - log(total_counts_positive)) - ( log(counts_negative +1)- log(total_counts_negative)))
+
+rellogratio_score %>% 
+  mutate(doc_id = rownames(rellogratio_score)) %>% 
+  left_join(dfm@docvars, by = c("doc_id" = "docname_")) -> rellogratio_score
+
+ggplot(rellogratio_score, aes(x=date, y=score_rellogratio)) +
+  geom_point(alpha=0.1)+
+  geom_smooth(span=0.1, se=F)+
+ # ylim(-1, 1)+
+  theme_minimal()
+```
+
+A bigger advantage is the “Fightin Words” logic that allows us to correct for the heteroskedasticity arising from document length. The standard error for the log((a/b)/(c/d)) when a,b,c, and d are Poisson distributed counts is ~ sqrt(1/a + 1/b + 1/c + 1/d).  
+
+```{r message=FALSE, warning=FALSE}
+# sentiment score as relative log ratio, by docs 
+zlogratio_score <- data.frame(
+  positive = counts_positive ,
+  negative = counts_negative ,
+  score =  (log(counts_positive+1) - log(total_counts_positive)) - ( log(counts_negative +1)- log(total_counts_negative)),
+  score.se = sqrt(1/(counts_positive+1) + 1/total_counts_positive + 1/(counts_negative+1) + 1/total_counts_negative)
+  )
+
+zlogratio_score$score_zlogratio <- zlogratio_score$score/zlogratio_score$score.se
+
+zlogratio_score %>% 
+  mutate(doc_id = rownames(zlogratio_score)) %>% 
+  left_join(dfm@docvars, by = c("doc_id" = "docname_")) %>% 
+  select(doc_id, score_zlogratio, date)-> zlogratio_score
+
+ggplot(zlogratio_score, aes(x=date, y=score_zlogratio)) +
+  geom_point(alpha=0.1)+
+  geom_smooth(span=0.1, se=F)+
+ # ylim(-5, 5)+
+  theme_minimal()
+
+```
+
+### by TF-IDF  
+
+We can use package `sentometrics` to calculate sentiment score weighted by tf-idf score.  
+
+```{r message=FALSE, warning=FALSE}
+library(sentometrics)
+```
+
+We first need to generate a dictionary.  
+
+```{r message=FALSE, warning=FALSE}
+
+dict <- rbind(tibble(
+  word=pos.words,
+  score=1
+), tibble(
+  word=neg.words,
+  score=-1
+))
+
+lex <- sento_lexicons(list(L = dict))
+```
+
+```{r message=FALSE, warning=FALSE}
+corpusSample <- quanteda::corpus_sample(corp, size = 10000)
+
+compute_sentiment(corpusSample, lex, how = "TFIDF") -> tfidf_score
+
+```
+
+```{r message=FALSE, warning=FALSE}
+#combine the docvars from Corpus 
+tfidf_score %>% 
+  as.data.frame() %>% 
+  rename(score_tfidf=`L--len`) %>% 
+  left_join(dfm@docvars, by = c("id" = "docname_")) %>% 
+  select(id, score_tfidf, date)-> tfidf_score
+
+```
+
+```{r message=FALSE, warning=FALSE}
+# plot weighted sentiment scores by date  
+
+ggplot(tfidf_score, aes(x=date, y=score_tfidf/1000000)) +
+  geom_point(alpha=0.1)+
+  geom_smooth(method = 'loess', span=0.2, se=F)+
+  theme_minimal()+
+  geom_hline(yintercept=0, linetype = "dashed") +
+  geom_vline(xintercept=as_date("2016-06-23"), linetype = "dashed") +
+  geom_text(aes(x=as_date("2016-06-23"), y=0.8), label="Brexit referendum")+
+  theme_minimal()+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank()) +
+  ylim(-0.5, 0.5)+
+  labs(x="Time", y="Negative vs. Positive")+
+  scale_x_date(date_labels = "%b")+
+  ggtitle("Sentiment in the Guardian, 2016")
+```
+
+### Shortage of dictionary approach  
+
+- Typically assume that "every word contributes isomorphically" (Young & Saroka): each word in dictionary has one of two values and sum totals matter  
+
+- But no requirement that $s_m$ be dichotomous or integer valued: could be continuous  
+  - e.g. might want to differentiate 'good' from 'great' from 'best'. Hard to come up with rules!  
+  
+- Bag-of-words assign may be especially dubious for some dictionary tasks  
+  - e.g. context matters: "was not good" gets +1 !  
+  
+## 2.2 Latent Semantic Scaling  
+
+- The cost to train supervised machine learning models tend to be very high when the corpus is large  
+
+- LSS is a word embedding-based semi-supervised for document scaling  
+
+- LSS takes user-provided **seed words** as weak supervision, and estimates polarity of words in the corpus  
+
+- Use a package `LSX`  
+
+![](figure01.jpg)
+
+
+Figure 1. Conceptual illustration of word weighting by seed words in a latent semantic space. The arrow is the sentiment dimension in the semantic space and circles are proximities of positive seed (“good”) words and negative seed words (“bad”) to “crisis”, which is projected on the sentiment dimension and receives a negative score  
+
+- LSS estimates semantic similarity of words based on their surrounding contexts   
+
+- A LSS model should be trained on data where the text unit is sentence  
+
+- Could be affected by noises in data such as function words and punctuation marks, should be removed!  
+
+```{r}
+p_load(LSX)
+```
+
+```{r}
+data_dictionary_sentiment
+```
+
+```{r message=FALSE, warning=FALSE}
+dfmg <- dfm_group(dfm)
+
+lss <- textmodel_lss(dfmg, as.seedwords(data_dictionary_sentiment), k = 300, cache = TRUE)
+
+# predict sentiment scores
+lss_score <- as.data.frame(predict(lss, se.fit = TRUE, newdata = dfmg))
+
+lss_score %>% 
+  mutate(doc_id=rownames(lss_score)) %>% 
+  left_join(dfm@docvars, by = c("doc_id" = "docname_")) %>% 
+  select(doc_id, fit, se.fit, n, date) -> lss_score
+  
+# smooth LSS scores
+lss_score_sm <- smooth_lss(lss_score, from = as.Date("2016-01-01"), to = as.Date("2016-12-31"))
+
+```
+
+
+```{r message=FALSE, warning=FALSE}
+ggplot() +
+  geom_point(data=lss_score, aes(x=date, y=fit), alpha=0.02) +
+  geom_line(data=lss_score_sm, aes(x=date, y=fit), size=1) +
+  geom_line(data=lss_score_sm, aes(x=date, y=fit-se.fit*2), linetype = "dotted") +
+  geom_line(data=lss_score_sm, aes(x=date, y=fit+se.fit*2), linetype = "dotted") +
+  geom_hline(yintercept=0, linetype = "dashed") +
+  geom_vline(xintercept=as_date("2016-06-23"), linetype = "dashed") +
+  geom_text(aes(x=as_date("2016-06-23"), y=0.4), label="Brexit referendum")+
+  theme_minimal()+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank()) +
+  ylim(-2, 2)+
+  labs(x="Time", y="Negative vs. Positive")+
+  scale_x_date(date_labels = "%b")+
+  ggtitle("Sentiment in the Guardian, 2016")
+
+ggsave("sentiment_guardian.png", dpi=300, width=16, height=10)
+
+```
+
+
+### Can also train domain-specific sentiment words  
+```{r}
+eco <- char_context(toks, "econom*", p = 0.05)
+
+lss <- textmodel_lss(dfm, as.seedwords(data_dictionary_sentiment), terms = eco, k = 300, cache = TRUE)
+
+head(coef(lss), 20) # most positive words
+tail(coef(lss), 20) # most negative words
+
+```
+
+```{r}
+textplot_terms(lss, highlighted = c("borrowing", "unemployment", "emerging", "efficient"))
+```
+
+## 2.3 Word embeddings sentiment analysis  
+
+### Word embeddings  
+- Bag of word approaches only track the frequency of terms, but ignore context, grammar, word order  
+
+- One alternative to the bag-of-words approach are *word embeddings* (word vectors)  
+
+- *Word embeddings* represent words as *real-valued vectors* in a multidimensional space (often 100-500 dimensions)  
+
+- The goal is to obtain a measure of a word's "meaning" by its position in that space relative to the position of other words  
+  - "You shall know a word by the company it keeps" (John Rupert Firth, 1957)  
+
+### Models to train *Word embeddings*
+- *Word embeddings* a hot topic in NLP since arrival of Word2Vec in 2013  
+  - You might hear "word embeddings" and `word2vec` interchangeably, although `word2vec` technically refers to a particular implementation of a word embedding model  
+  
+- The other well-known implementation is `gloVe`, which is faster but has similar performance/applications  
+
+- Very recent work in word embeddings: Contextual embeddings such as e.g. `BERT` (Devlin et al., 2018) which yield different vectors for the same word in different contexts (`word2vec` and `GloVe` in contrast yield a single vector for each word in a corpus)  
+
+
+
+#### Train a word embedding using `GloVe`  
+
+```{r}
+p_load("text2vec")
+
+# Construct the feature co-occurrence matrix
+toks_fcm <- fcm(toks, context = "window", count = "weighted", weights = 1 / (1:5), tri = TRUE)
+
+glove <- GlobalVectors$new(rank = 100, x_max = 10)
+
+wv_main <- glove$fit_transform(toks_fcm, n_iter = 10,
+                               convergence_tol = 0.01,
+                               n_threads = 8)
+```
+
+#### Averaging learned word vectors  
+- The two vectors are main and context. According to the Glove paper, averaging the two word vectors results in more accurate representation.   
+
+```{r}
+wv_context <- glove$components
+dim(wv_context)
+```
+
+```{r}
+word_vectors <- wv_main + t(wv_context)
+
+head(word_vectors)
+```
+
+```{r}
+library(quanteda.textstats)
+
+dist_good <- textstat_dist(x = as.dfm(word_vectors), y = as.dfm(word_vectors["good", , drop = FALSE]), method = "euclidean")
+
+dist_bad <- textstat_dist(x = as.dfm(word_vectors), y = as.dfm(word_vectors["bad", , drop = FALSE]), method = "euclidean")
+
+cbind(as.data.frame(dist_good[, 1]), as.data.frame(dist_bad[, 1])) -> scores
+
+scores %>% 
+  rename(dist_good=`dist_good[, 1]`, dist_bad=`dist_bad[, 1]`) %>% 
+  mutate(ratio=dist_bad/dist_good)  -> scores 
+
+rownames(word_vectors) -> scores$word
+
+scores  %>% filter(!is.na(ratio)) -> scores
+
+scores %>%
+  arrange(ratio) %>% 
+  tail(10)
+
+```
+
+```{r message=FALSE, warning=FALSE}
+library(tidytext)
+library(tidyverse)
+
+corp[["documents"]] %>% 
+  select(texts, date) %>% 
+  mutate(doc_id=rownames(.)) %>% 
+  unnest_tokens(word, texts) %>% 
+  filter(!grepl('[0-9]', word)) %>% 
+  filter(!grepl('[^[:alnum:]]', word)) %>% 
+  filter(!grepl('[[:punct:]]', word)) %>% 
+  anti_join(stop_words) -> doc_wd
+
+doc_wd %>% 
+  left_join(scores, by="word") %>% 
+  filter(!is.na(ratio)) %>% 
+  group_by(doc_id, date) %>% 
+  summarise(score_glove=mean(ratio)) -> glove_score
+
+summary(glove_score)
+```
+
+```{r message=FALSE, warning=FALSE}
+ggplot(data=glove_score, aes(x=date, y=score_glove)) +
+  geom_point(alpha=0.02) +
+  geom_smooth(method = 'loess', span=0.2, se=F) +
+  theme_minimal() +
+  geom_hline(yintercept=0, linetype = "dashed") +
+  geom_vline(xintercept=as_date("2016-06-23"), linetype = "dashed") +
+  geom_text(aes(x=as_date("2016-06-23"), y=0.4), label="Brexit referendum")+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank()) +
+  ylim(0.975, 1.025)+
+  labs(x="Time", y="Word Sentiment Scores Ratio")+
+  scale_x_date(date_labels = "%b")+
+  ggtitle("Sentiment in the Guardian, 2016")
+
+ggsave("sentiment_guardian_embeddings.png", dpi=300, width=16, height=10)
+
+```
+
+### train embeddings using **word2vec**
+
+```{r message=FALSE, warning=FALSE}
+corp[["documents"]]$texts %>% 
+  tolower() -> docs
+```
+
+
+```{r message=FALSE, warning=FALSE}
+library(word2vec)
+
+set.seed(123456789)
+model_w2v <- word2vec(x = docs, type = "cbow", dim = 15, iter = 20)
+
+embedding <- as.matrix(model_w2v)
+
+terms <- summary(model_w2v, "vocabulary")
+
+lookslike1 <- predict(model_w2v, c("trump", "boris"), type = "embedding")
+
+lookslike2 <- predict(model_w2v, c("trump", "boris"), type = "nearest", top_n = 5)
+
+lookslike1
+lookslike2
+
+```
+
+```{r eval=FALSE, message=FALSE, warning=FALSE}
+
+write.word2vec(model_w2v, "mymodel.bin")
+
+model_w2v <- read.word2vec("mymodel.bin")
+
+```
+
+#### Plot  
+Perform dimension reduction using UMAP + make interactive plot of only the adjectives for example  
+
+```{r eval=FALSE, message=FALSE, warning=FALSE}
+p_load(uwot)
+viz <- umap(embedding, n_neighbors = 15, n_threads = 2)
+
+```
+
+```{r eval=FALSE, message=FALSE, warning=FALSE}
+## Static plot
+library(ggplot2)
+library(ggrepel)
+df  <- data.frame(word = gsub("//.+", "", rownames(embedding)), 
+                  xpos = gsub(".+//", "", rownames(embedding)), 
+                  x = viz[, 1], y = viz[, 2], 
+                  stringsAsFactors = FALSE)
+
+ggplot(sample_n(df, 1000), aes(x = x, y = y, label = word)) + 
+  geom_text_repel() + theme_void() + 
+  labs(title = "word2vec - adjectives in 2D using UMAP")
+```
+
+```{r eval=FALSE, message=FALSE, warning=FALSE, include=FALSE}
+## Interactive plot
+library(plotly)
+plot_ly(sample_n(df, 100), x = ~x, y = ~y, type = "scatter", mode = 'text', text = ~word)
+
+```
+
+#### doc2vec  
+
+```{r echo=TRUE, message=FALSE, warning=FALSE}
+p_load(doc2vec)
+
+corp[["documents"]] %>%
+  mutate(doc_id=rownames(.)) %>%
+  select(texts, doc_id) %>%
+  rename(text = texts) -> docs
+
+model_d2v <- paragraph2vec(x = docs, type = "PV-DBOW", dim = 100, iter = 20, min_count = 5, lr = 0.05, threads = 4)
+
+```
+
+Get the embedding of the documents or words and get the vocabulary  
+
+```{r echo=TRUE, message=FALSE, warning=FALSE}
+embedding_w <- as.matrix(model_d2v, which = "words")
+vocab_w     <- summary(model_d2v,   which = "words")
+
+embedding_d <- as.matrix(model_d2v, which = "docs")
+vocab_d     <- summary(model_d2v,   which = "docs")
+
+```
+
+```{r}
+
+library(quanteda.textstats)
+
+dist_good <- textstat_dist(x = as.dfm(embedding_d), y = as.dfm(embedding_w["good", , drop = FALSE]), method = "euclidean")
+
+dist_bad <- textstat_dist(x = as.dfm(embedding_d), y = as.dfm(embedding_w["bad", , drop = FALSE]), method = "euclidean")
+
+cbind(as.data.frame(dist_good[, 1]), as.data.frame(dist_bad[, 1])) -> scores
+
+
+scores %>% 
+  rename(dist_good=`dist_good[, 1]`, dist_bad=`dist_bad[, 1]`) %>% 
+  mutate(ratio=dist_bad/dist_good) %>% 
+  mutate(doc_id=rownames(.)) %>% 
+  right_join(dfm@docvars, by = c("doc_id" = "docname_")) -> doc2vec_scores 
+
+
+doc2vec_scores  %>%
+  filter(!is.na(ratio)) %>%
+  arrange(-ratio) %>% 
+  head(10)
+
+```
+
+
+```{r message=FALSE, warning=FALSE}
+ggplot(data=doc2vec_scores, aes(x=date, y=ratio)) +
+  geom_point(alpha=0.02) +
+  geom_smooth(method = 'loess', span=0.2, se=F) +
+  theme_minimal() +
+  geom_hline(yintercept=0, linetype = "dashed") +
+  geom_vline(xintercept=as_date("2016-06-23"), linetype = "dashed") +
+  geom_text(aes(x=as_date("2016-06-23"), y=1), label="Brexit referendum")+
+  theme(panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank()) +
+  ylim(0.8, 1.2)+
+  labs(x="Time", y="Document Sentiment Scores Ratio")+
+  scale_x_date(date_labels = "%b")+
+  ggtitle("Sentiment in the Guardian, 2016")
+
+ggsave("sentiment_guardian_doc2vec.png", dpi=300, width=16, height=10)
+
+```
+
+#### Word embeddings (word2vec) using Keras  
+```{r}
+# install.packages("remotes")
+remotes::install_github("rstudio/tensorflow")
+
+reticulate::install_python()
+
+library(tensorflow)
+install_tensorflow(envname = "r-tensorflow")
+
+install.packages("keras")
+library(keras)
+install_keras()
+
+library(tensorflow)
+tf$constant("Hello TensorFlow!")
+
+```
+Note: \url{https://tensorflow.rstudio.com/install/}
+```{r}
+p_load("tidytext", "keras", "tidyverse", "tensorflow")
+```
+
+```{r}
+
+stopwords("en") -> sw_en
+
+corp[["documents"]] %>%
+  mutate(doc_id=rownames(.)) %>%
+  select(texts, doc_id) %>%
+  rename(text = texts) %>% 
+  mutate(text = text %>% 
+                str_to_lower() %>% 
+                tm::removeWords(words = sw_en) %>%
+                str_squish())  -> docs
+
+```
+
+Use **text_tokenizer** function from **keras** to tokenize each string (article).  
+
+```{r}
+tokenizer <- text_tokenizer(num_words = 30000)
+tokenizer %>% fit_text_tokenizer(docs$text)
+```
+
+Define a function to prepare our skip-gram training sample.  
+```{r}
+library(reticulate)
+library(purrr)
+
+skipgrams_generator <- function(text, tokenizer, window_size, negative_samples) {
+  
+  gen <- texts_to_sequences_generator(tokenizer, sample(text))
+  
+  function() {
+    skip <- generator_next(gen) %>%
+      skipgrams(
+        vocabulary_size = tokenizer$num_words, 
+        window_size = window_size, 
+        negative_samples = 1
+      )
+    
+    x <- transpose(skip$couples) %>% map(. %>% unlist %>% as.matrix(ncol = 1))
+    y <- skip$labels %>% as.matrix(ncol = 1)
+    
+    list(x, y)
+  }
+  
+}
+```
+
+```{r}
+# determine model tuning inputs
+embedding_size <- 100  # dimension of embedding vector
+skip_window <- 5       # number of skip-gram
+num_sampled <- 1       # number of negative sample for each word
+```
+
+Model Architecture  
+```{r}
+# making architecture
+input_target <- layer_input(shape = 1)
+input_context <- layer_input(shape = 1)
+
+embedding <- layer_embedding(
+  input_dim = tokenizer$num_words + 1,
+  output_dim = embedding_size,
+  input_length = 1, 
+  name = "embedding"
+)
+
+target_vector <- input_target %>% 
+  embedding() %>% 
+  layer_flatten() # to return the dimension of the input
+
+context_vector <- input_context %>%
+  embedding() %>%
+  layer_flatten()
+
+dot_product <- layer_dot(list(target_vector, context_vector), axes = 1)
+
+output <- layer_dense(dot_product, units = 1, activation = "sigmoid")
+```
+
+```{r}
+model <- keras_model(list(input_target, input_context), output)
+model %>% compile(loss = "binary_crossentropy", optimizer = "adam")
+```
+
+Below is the Word2Vec architecture:  
+
+```{r}
+summary(model)
+```
+
+Model Training  
+```{r}
+model %>%
+  fit_generator(
+    skipgrams_generator(docs$text, tokenizer, skip_window, negative_samples),
+    steps_per_epoch = 100, epochs = 10
+    )
+```
+Obtaining Weights for Word Embeddings  
+
+During the training process, our model will update the weights from the each input (one context word) to the specified number of neuron in the hidden/embedding layer. This weights is the value that will be used to describe each word for word embeddings.  
+
+```{r}
+embedding_matrix <- get_weights(model)[[1]]
+
+words <- dplyr::data_frame(
+  word = names(tokenizer$word_index), 
+  id = as.integer(unlist(tokenizer$word_index))
+)
+
+words <- words %>%
+  dplyr::filter(id <= tokenizer$num_words) %>%
+  dplyr::arrange(id)
+
+row.names(embedding_matrix) <- c("UNK", words$word)
+
+dim(embedding_matrix)
+```
+Finding Similar Words  
+
+```{r}
+library(text2vec)
+
+find_similar_words <- function(word, embedding_matrix, n = 7) {
+  similarities <- embedding_matrix[word, , drop = FALSE] %>%
+    sim2(embedding_matrix, y = ., method = "cosine")
+  
+  similarities[,1] %>% sort(decreasing = TRUE) %>% head(n)
+}
+```
+
+```{r}
+find_similar_words("trump", embedding_matrix)
+find_similar_words("brexit", embedding_matrix)
+```
+
+Visualize the embeddings in two dimensions:  
+
+```{r}
+tsne <- Rtsne(embedding_matrix[2:500,], perplexity = 50, pca = FALSE)
+
+tsne_plot <- tsne$Y %>%
+  as.data.frame() %>%
+  mutate(word = row.names(embedding_matrix)[2:500]) %>%
+  ggplot(aes(x = V1, y = V2, label = word)) + 
+  geom_text(size = 3)
+```

@@ -1,0 +1,984 @@
+---
+output:
+  html_document: default
+  pdf_document: default
+---
+ 
+
+
+---
+title: "Bag-of-words, DFM, Descriptive Methods"  
+author: "CHEN Ting"
+
+output:
+  html_document: null
+  theme: paper
+  pdf_document: default
+highlight: kate
+editor_options:
+  chunk_output_type: console
+---
+
+
+### Prepare the Enviornment  
+
+```{r setup, include=TRUE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE)
+# clear the working environment
+rm(list=ls())
+
+# setting up the working directory to source file location 
+setwd(dirname(rstudioapi::getActiveDocumentContext()$path))
+getwd()
+
+```
+
+### Prepare packages  
+
+```{r message=FALSE, warning=FALSE}
+#install.packages("pacman")
+
+library(pacman)
+p_load("tidyverse", "ggplot2", "lubridate", "quanteda", "quanteda.textplots", "quanteda.textmodels", "quanteda.textstats", "quanteda.corpora", "tm", "readr", "utils ")
+
+```
+
+
+### Load in corpus data  
+
+In `quanteda`, corpus is stored as Large Corpus object.  
+
+```{r message=FALSE, warning=FALSE}
+corp <- readRDS(url("https://bit.ly/2GZwLcN", "rb"))
+
+```
+
+
+### Summarize the corpus  
+
+A corpus consists of: (1) documents: text + doc level data  
+                      (2) corpus metadata  
+                      (3) extras (settings)  
+
+```{r message=FALSE, warning=FALSE}
+corp # overview
+head(docvars(corp))  # document-level variables
+quanteda::meta(corp)  # corpus-level variables
+```
+
+
+### Some Terminology  
+
+**Type**: A unique sequence of characters that are grouped together in some meaningful way. Mostly a word (for us), but might also be a word plus
+punctuation, or a number etc.  
+  - e.g. "France", "American Revolution", "1981"
+
+**Token**: A particular instance of type.  
+  - e.g. "Dog eat dog world", contains three types, but four tokens (for most purposes)  
+
+**Term**: A type that is part of the system's "dictionary" (i.e. what the quantitative analysis technique recognizes as a type to be recorded etc).
+Could be different from the tokens, but often closely related.  
+
+```{r message=FALSE, warning=FALSE}
+# ndoc identifies the number of documents in a corpus
+ndocs <- ndoc(corp)
+
+# summary of the corpus (provides some summary statistics on the text combined with the metadata)
+corpusinfo <- summary(corp, n = ndocs)  # note n default is 100
+head(corpusinfo)
+# does tokens >= types always hold?
+```
+
+```{r message=FALSE, warning=FALSE}
+
+corpusinfo %>% 
+  ggplot()+
+    geom_line(aes(x=date, y=Tokens), color = "darkred") + 
+    geom_line(aes(x=date, y=Types), color="steelblue") +
+  labs(x="Time", y="Tokens/Types")+
+    theme_minimal()
+
+```
+
+
+# 1 TOKENIZING & STEMMING
+
+### Tokenization  
+**Tokenization** is the splitting of a raw character string into individual elements of interest: words, numbers, punctuation. Often we may strip out all non-alphanumeric or non-alphabetic elements.  
+
+
+## 1.1 Tokenizing text
+
+```{r message=FALSE, warning=FALSE}
+tokenized_corp <- tokens(corpus_subset(corp, month(date)==6))
+
+head(unname(unlist(tokenized_corp)), 20)
+
+
+# alternative using only base R
+tokenized_corp <- strsplit(corpus_subset(corp, month(date)==6), " ")
+
+# remove punctuation when tokenizing
+tokenized_corp <- tokens(corpus_subset(corp, month(date)==6), remove_punct = TRUE)
+
+head(unname(unlist(tokenized_corp)), 20)
+```
+
+## 1.2 Stemming 
+
+```{r message=FALSE, warning=FALSE}
+# SnowballC stemmer is based on the Porter stemmer (varies by language, english is default)
+?tokens_wordstem
+stemmed_corp <- tokens_wordstem(tokenized_corp) # language is an argument
+
+head(unname(unlist(stemmed_corp)), 20)
+```
+
+## 1.3 Ngrams  
+
+```{r message=FALSE, warning=FALSE}
+corp <- corpus_subset(corp, month(date)==6)
+
+tokenized_corp <- tokens(corp, remove_punct = TRUE)
+
+tokenized_corp_bigram <- tokens_ngrams(tokenized_corp, n = 2)
+
+head(unname(unlist(tokenized_corp_bigram)), 20)
+tail(unname(unlist(tokenized_corp_bigram)), 20)
+
+## Types vs. Tokens
+head(ntoken(tokenized_corp_bigram))
+head(ntype(tokenized_corp_bigram))
+
+tokenized_corp_bigram %>% unlist() %>% unique() %>% length()
+```
+
+## 1.4 Generate DTM: Put everything together  
+
+```{r message=FALSE, warning=FALSE}
+corp %>% 
+  corpus_reshape("sentences") %>% 
+  tokens(remove_punct = TRUE,
+         remove_symbols = TRUE,
+         remove_numbers = TRUE,
+         remove_url = TRUE) %>% 
+  tokens_remove(stopwords("en"), padding = TRUE) -> toks
+```
+
+```{r message=FALSE, warning=FALSE}
+toks %>% 
+  dfm() %>%
+  dfm_remove("") %>% 
+  dfm_select("^\\p{L}+$", valuetype = "regex", min_nchar = 2) %>% 
+  dfm_trim(min_termfreq = 5) -> dtm
+```
+
+```{r message=FALSE, warning=FALSE}
+textstat_frequency(dtm, force=T) %>%
+  mutate(avg_tfidf=frequency/10000) %>% 
+  arrange(-avg_tfidf) %>% 
+  mutate(rank=min_rank(-frequency)) -> feature_dtm
+
+head(feature_dtm)
+```
+
+## 1.5 Generate weighted DTM (tf-idf)  
+
+```{r message=FALSE, warning=FALSE}
+dfm_tfidf(dtm)-> dtmW
+```
+
+```{r message=FALSE, warning=FALSE}
+textstat_frequency(dtmW, force=T) %>%
+  mutate(avg_tfidf=frequency/10000) %>% 
+  arrange(-avg_tfidf) %>% 
+  mutate(rank=min_rank(-frequency)) -> feature_dtmW
+
+head(feature_dtmW)
+```
+
+### 1.6 `preText`: sensitivity to pre-processing 
+
+```{r eval=FALSE, message=FALSE, warning=FALSE, include=FALSE}
+# devtools::install_github("matthewjdenny/preText")
+
+library("preText")
+
+# Run at home (takes a few minutes to run)
+# Example below taken from preText vignette: https://cran.r-project.org/web/packages/preText/vignettes/getting_started_with_preText.html
+
+preprocessed_documents <- factorial_preprocessing(
+  corp[1:50],
+  use_ngrams = T,
+  infrequent_term_threshold = 0.2,
+  verbose = T)
+
+preText_results <- preText(preprocessed_documents,
+                           dataset_name = "Guardian2016",
+                           distance_method = "cosine",
+                           num_comparisons = 100,
+                           verbose = T)
+
+preText_score_plot(preText_results)
+```
+
+## 1.7 discriptive measures
+
+### readability 
+
+```{r}
+textstat_readability(corp[1:10], measure = c("Flesch.Kincaid", "Dale.Chall.old"))
+?textstat_readability
+```
+### readability 
+
+```{r}
+p_load("doc2concrete")
+
+doc2concrete(c("increase the profit by 10%", "achieve a good profit"), domain="plans")
+
+
+doc2concrete(corp[1:10], domain="open")
+
+
+```
+See more details: https://cran.r-project.org/web/packages/doc2concrete/index.html
+
+### politeness
+
+```{r}
+p_load(politeness)
+
+politeness(corp[1:10], metric="count")
+
+politeness(phone_offers$message, metric="binary") -> df_phone_offers
+politenessPlot(df_phone_offers, split = phone_offers$condition, split_levels = c("Tough", "Warm"), split_name = "Condition")
+```
+```{r eval=FALSE, include=FALSE}
+install.packages("corpus", repos="https://packagemanager.posit.co/cran/2023-05-20")
+p_load("devtools")
+devtools::install_github("leslie-huang/stylest")
+```
+
+
+```{r}
+head(textstat_lexdiv(toks))
+```
+
+
+## 1.8 Plotting  
+
+### Wordcloud  
+
+```{r message=FALSE, warning=FALSE}
+library(wordcloud2)
+
+freqs <- colSums(dtm)
+words <- colnames(dtm)
+wordlist <- data.frame(words, freqs)
+
+wordcloud2(wordlist, size=0.5, shape="circle")
+
+```
+
+
+```{r}
+feature_dtmW %>%
+  dplyr::select(feature, avg_tfidf) %>% 
+  mutate(avg_tfidf=round(avg_tfidf*10000,0)) -> feature_dtmW
+
+wordcloud2(feature_dtmW, size=0.5, shape="circle")
+
+```
+
+
+### Plot the frequency of the top 100 words in the Guardian corpus  
+
+```{r message=FALSE, warning=FALSE}
+
+textstat_frequency(dtm, n = 100) -> feature_dtm
+
+fct_reorder(feature_dtm$feature, feature_dtm$frequency, .desc=F) -> feature_dtm$feature
+
+feature_dtm %>% 
+  ggplot(aes(x=feature, y=frequency)) +
+  geom_point()+
+  theme_minimal()+
+  theme(panel.grid.minor = element_blank()) +
+  coord_flip()
+  
+```
+
+### Term Order and Cumulative Frequency  
+
+```{r message=FALSE, warning=FALSE}
+
+textstat_frequency(dtm) %>% 
+  arrange(-frequency) %>% 
+  mutate(cum=cumsum(frequency)/1000000) %>% 
+  mutate(cumper=cumsum(frequency/sum(frequency)*100))-> feature_dtm
+
+fct_reorder(feature_dtm$feature, feature_dtm$frequency, .desc=T) -> feature_dtm$feature
+
+feature_dtm %>% 
+  ggplot(aes(x=rank, y=cum))+
+  geom_point()+
+  theme_minimal()+
+  labs(x="Frequency Order", y="Cumulative Frequency (in Million)")
+```
+
+### Cumulative percentage  
+
+The top 10,000 terms already occupied more than 90% of the tokens in the whole corpus.  
+-> Useful for selection of features  
+
+```{r message=FALSE, warning=FALSE}
+
+feature_dtm %>% 
+  ggplot(aes(x=rank, y=cumper))+
+  geom_point()+
+  theme_minimal()+
+  labs(x="Frequency Order", y="Cumulative %")+
+  scale_y_continuous(breaks = seq(0, 100, by = 10))
+
+```
+
+# 2. An example of Chinese Corpus 
+## 2.1 Parsing Chinese words  
+
+```{r}
+
+Sys.setlocale("LC_CTYPE", locale = "Chinese")
+
+# read the txt file 
+#install.packages("gsheet")
+p_load(gsheet)
+
+corpus_chn <- gsheet2tbl('https://docs.google.com/spreadsheets/d/1b81RdtcHv2AiWDHF9qezrbSRVdJQAs1T/edit?usp=sharing&ouid=115424512344224887915&rtpof=true&sd=true')
+
+# use jiebaR to parse Chinese word, can also load in our own dictionary 
+document <- corpus_chn$document
+
+p_load(jiebaR)
+
+tokenizer <- worker(type="mix")
+document_tkz <- apply_list(as.list(document), tokenizer)
+```
+
+## 2.2 Processing and create DFM    
+
+```{r}
+# load in stopword list for Chinese 
+stopwords <- readLines("https://raw.githubusercontent.com/goto456/stopwords/master/cn_stopwords.txt", encoding="UTF-8")
+
+# tokenization 
+toks <- document_tkz %>%
+  tokens(what = "fasterword", 
+         remove_punct = T, 
+         remove_numbers = T, 
+         remove_url = T, 
+         remove_symbols = T) %>%
+  tokens_remove(stopwords, min_nchar = 2) %>%
+  tokens_keep(pattern = "^\\p{script=Hani}+$", valuetype = "regex")
+
+toks[[1]]
+
+# DTM 
+dtm <- dfm(toks)
+dtm
+
+dtm_tfidf <- dfm_tfidf(dtm)
+dtm_tfidf
+```
+
+## 2.3 Plotting  
+
+```{r}
+p_load(tidytext, tidyr)
+
+dtm_tidy <- tidy(dtm)
+
+tf_list <- dtm_tidy %>%
+  group_by(term) %>%
+  mutate(tf = sum(count)) %>%
+  ungroup() %>%
+  select(term, tf) %>%
+  unique() %>%
+  arrange(-tf)
+
+View(tf_list)
+
+tf_top <- tf_list %>%
+  slice_max(tf, n = 100)
+
+wordcloud2(tf_top, size = 0.5)
+```
+
+## 2.4 tf-idf  
+
+```{r}
+# tf-idf
+
+tfidf_tidy <- tidy(dtm_tfidf)
+
+tfidf_list <- tfidf_tidy %>%
+  group_by(term) %>%
+  mutate(tfidf = sum(count)) %>%
+  ungroup() %>%
+  select(term, tfidf) %>%
+  unique() %>%
+  arrange(-tfidf)
+
+View(tfidf_list)
+
+tfidf_top <- tfidf_list %>%
+  slice_max(tfidf, n = 100) %>%
+  mutate(tfidf = round(tfidf))
+
+wordcloud2(tfidf_top, size = 0.5)
+```
+
+```{r}
+# merge
+term_list <- tf_list %>%
+  arrange(-tf) %>%
+  mutate(tf_order = seq_along(tf)) %>%
+  left_join(tfidf_list) %>%
+  arrange(-tfidf) %>%
+  mutate(tfidf_order = seq_along(tfidf)) %>%
+  arrange(tf_order)
+
+write_excel_csv(term_list, file = "term_list.csv", append = FALSE, col_names = TRUE)
+```
+
+# 3. Comparing Documents  
+## 3.1 Distance metrics  
+
+`textstat_simil()` computes matrices of distances and similarities between documents. It is useful for comparing the feature use across different documents.
+
+### Euclidean distance
+
+```{r}
+
+#install.packages("quanteda.textstats")
+library(quanteda.textstats)
+
+docs <- c("this is document one", "this is document two")
+(doc_dfm <- dfm(docs))
+textstat_dist(doc_dfm, method="euclidean")
+
+# let's do the math...
+(d1 <- as.numeric(doc_dfm[1,]))
+(d2 <- as.numeric(doc_dfm[2,]))
+
+sqrt(sum((d1 - d2)^2))
+```
+
+### Cosine similarity
+
+```{r}
+textstat_simil(doc_dfm, method="cosine")
+
+# some more math...
+sum(d1 * d2) / ( sqrt(sum(d1^2)) *  sqrt(sum(d2^2)) )
+```
+
+Note that these two metrics measure the opposite thing: Euclidean distance measures how *different* documents are, whereas cosine similarity measures how *similar* documents are. Of course, it's easy to reverse them; generally, we can just say (1 - distance) = similarity.
+
+### Edit distance
+
+```{r}
+textstat_simil(doc_dfm, method="hamman")
+```
+
+
+And here's an example of how we would apply these metrics in practice. Let's say I want to build a recommendation engine for my favorite type of movie.
+
+```{r}
+
+library(jiebaR)
+library(quanteda)
+library(reshape2)
+
+# read the candidates' tweets data
+read_csv("business_scope_sample.csv") -> bus
+
+# Randomly select 1000 rows
+bus %>% 
+  sample_n(1000) -> sam_bus
+
+# Tokenize with jiebaR
+worker() -> tokenizer 
+segment(sam_bus$text, tokenizer) -> segmented_text 
+
+apply_list(as.list(sam_bus$text), tokenizer) -> segmented_text 
+
+# load in stopword list for Chinese 
+stopwords <- readLines("https://raw.githubusercontent.com/goto456/stopwords/master/cn_stopwords.txt", encoding="UTF-8")
+
+# tokenization 
+segmented_text  %>%
+  tokens(what = "fasterword", 
+         remove_punct = T, 
+         remove_numbers = T, 
+         remove_url = T, 
+         remove_symbols = T) %>%
+  tokens_remove(stopwords, min_nchar = 2) %>%
+  tokens_keep(pattern = "^\\p{script=Hani}+$", valuetype = "regex") -> toks
+
+toks[[1]]
+
+# DFM 
+dfm(toks) -> dfm 
+
+# Compute cosine similarity matrix
+textstat_simil(dfm, method = "cosine", margin = "documents") -> similarity_matrix 
+sam_bus$id  -> similarity_matrix@Dimnames[[1]] 
+sam_bus$id  -> similarity_matrix@Dimnames[[2]] 
+
+# Convert similarity to a dense matrix
+as.data.frame(similarity_matrix) -> similarity_df
+
+# Convert sparse matrix to a dense matrix
+similarity_matrix <- as.matrix(similarity_matrix )
+
+# Convert similarity to a dense matrix
+as.data.frame(similarity_matrix) -> similarity_df
+
+# Reshape
+similarity_df %>% 
+  mutate(id_i=colnames(.)) %>% 
+  gather("id_j", "cosine", 1:1000) -> similarity_df
+
+
+```
+
+## 3.2 dimension reduction
+
+### K-means  
+
+First we will explore an application of k-means clustering to the similarity matrix of firms' business scope descriptions:
+
+Important Notes：
+1. Similarity vs. Distance: K-means clustering operates on distances, not similarities. Since cosine similarity is a similarity measure, we need to convert it into a distance matrix:
+2. Symmetry: Ensure your similarity matrix is symmetric (it should be if computed correctly).
+3. Scaling: K-means assumes data is scaled. Similarity scores are typically bounded between 0 and 1, so additional scaling may not be needed, but it's good to verify.
+
+```{r}
+
+# Compute cosine similarity matrix
+textstat_dist(dfm, method = "euclidean", margin = "documents") -> dist_matrix 
+sam_bus$id  -> dist_matrix@Dimnames[[1]] 
+sam_bus$id  -> dist_matrix@Dimnames[[2]] 
+
+# Set the number of clusters (k)
+k <- 5  # Example: 5 clusters
+
+# Run K-means clustering
+set.seed(123)  # For reproducibility
+kmeans_result <- kmeans(scale(dist_matrix), centers = k, nstart = 25)
+
+# Add cluster assignments to the similarity matrix
+clustered_data <- data.frame(document = rownames(similarity_matrix),
+                             cluster = kmeans_result$cluster)
+
+```
+
+#### Choosing the Number of Clusters (k)
+
+Finding the optimal number of clusters is a critical step in K-means clustering. You can use the *Elbow Method* or *Silhouette Analysis* to determine the best $k$.
+
+*Elbow Method*: plots the total within-cluster sum of squares (WSS) for different values of $k$.
+
+```{r}
+
+map_dbl(1:10, ~kmeans(scale(dist_matrix), centers = .x, nstart = 25)$tot.withinss) -> wss 
+
+# Plot WSS
+plot(1:10, wss, type = "b", pch = 19, frame = FALSE,
+     xlab = "Number of Clusters (k)", ylab = "Total Within-Cluster Sum of Squares")
+```
+*Silhouette Analysis* You can compute silhouette scores to assess clustering quality for different values of $k$. A higher silhouette score indicates better clustering.
+
+```{r}
+library(cluster)
+
+# Compute silhouette scores for k-means clustering with k = 5
+silhouette_scores <- silhouette(kmeans_result$cluster, dist(dist_matrix))
+
+# Plot silhouette width
+plot(silhouette_scores, border = NA)
+```
+
+#### PCA Visualization 
+```{r}
+# Dimensionality reduction with PCA
+pca <- prcomp(dist_matrix, scale. = TRUE)
+
+# Create a data frame for plotting
+library(ggplot2)
+pca_df <- data.frame(PC1 = pca$x[, 1], PC2 = pca$x[, 2], Cluster = factor(kmeans_result$cluster))
+
+# Plot the clusters
+ggplot(pca_df, aes(x = PC1, y = PC2, color = Cluster)) +
+  geom_point(size = 2) +
+  theme_minimal() +
+  labs(title = "K-means Clustering Visualization (PCA)",
+       x = "Principal Component 1",
+       y = "Principal Component 2")
+```
+
+#### t-SNE visualization
+
+1. *Perplexity* is a key hyperparameter in t-SNE. 30 is normally a good starting value to try.
+2. *Reproducibility*: Always set a random seed (set.seed()) to ensure reproducibility of results since t-SNE uses stochastic methods.
+3. *Interpretation*: t-SNE is non-linear and primarily for visualization. The distances between points in t-SNE plots are not always meaningful in absolute terms, but clusters and local neighborhoods are usually well-preserved.
+
+```{r}
+#install.packages(c("Rtsne", "umap"))
+library(Rtsne)
+library(umap)
+
+# Remove duplicate rows
+as.matrix(dist_matrix) -> dist_matrix
+dist_matrix[!duplicated(dist_matrix), ] -> dist_matrix_unique 
+
+# Perform t-SNE
+set.seed(123)  # For reproducibility
+tsne_result <- Rtsne(dist_matrix_unique, dims = 2, perplexity = 30, verbose = TRUE, max_iter = 500)
+
+# Extract the t-SNE results
+tsne_coordinates <- tsne_result$Y
+
+# Create a data frame with the t-SNE coordinates and cluster assignments
+tsne_df <- data.frame(X = tsne_coordinates[, 1], 
+                      Y = tsne_coordinates[, 2], 
+                      Cluster = factor(kmeans_result$cluster[!duplicated(dist_matrix)]))
+  
+# Visualize the t-SNE results with ggplot2
+library(ggplot2)
+ggplot(tsne_df, aes(x = X, y = Y, color = Cluster)) +
+  geom_point(size = 2, alpha = 0.8) +
+  theme_minimal() +
+  labs(title = "t-SNE Visualization with Unique Data",
+       x = "t-SNE Dimension 1",
+       y = "t-SNE Dimension 2")
+
+```
+
+#### UMAP visualization
+
+```{r}
+# Apply UMAP
+set.seed(123)
+umap(scale(dist_matrix), n_neighbors = 15, min_dist = 0.1, n_components = 2) -> umap_result
+
+# Create a data frame for UMAP results
+factor(kmeans_result$cluster) -> cluster_labels 
+
+data.frame(X = umap_result$data[, 1], 
+           Y = umap_result$data[, 2], 
+           Cluster = cluster_labels) -> umap_df
+
+# Plot the UMAP results
+ggplot(umap_df, aes(x = X, y = Y, color = Cluster)) +
+  geom_point(size = 2, alpha = 0.8) +
+  theme_minimal() +
+  labs(title = "UMAP Visualization of Clusters",
+       x = "UMAP Dimension 1",
+       y = "UMAP Dimension 2") +
+  scale_color_brewer(palette = "Set1")
+
+```
+
+### Hierarchical clustering  
+
+Hierarchical clustering is an alternative approach to group documents. It relies on the matrix of distances between documents and works from the bottom up to create clusters: starting with lowest pairwise distance, then sequentially merges documents into clusters as the distances become larger.
+
+```{r}
+
+dfm_weight(dfm_trim(dfm, min_termfreq = 5, min_docfreq = 3), "prop") -> dfm 
+
+# hierarchical clustering - get distances on normalized dfm
+textstat_dist(dfm, method = "euclidean", margin = "documents") -> news_dist_mat 
+
+as.dist(news_dist_mat) -> news_dist_mat 
+
+# hiarchical clustering the distance object
+news_cluster <- hclust(news_dist_mat)
+
+# label with document names
+news_cluster$labels <- docnames(dfm)
+
+plot(news_cluster)
+
+# Install and load dendextend
+install.packages("dendextend")
+library(dendextend)
+
+# Create a dendrogram object
+dend <- as.dendrogram(news_cluster)
+
+# Customize the dendrogram
+dend <- dend %>%
+  set("branches_k_color", k = 500) %>%  # Color branches by clusters (k = 500 clusters)
+  set("branches_lwd", 0.1) %>%         # Adjust branch width
+  set("labels_cex", 0.1)             # Adjust label size
+
+# Plot the enhanced dendrogram
+plot(dend, main = "Enhanced Dendrogram")
+
+```
+
+
+### Another example for Dimension Reduction  
+using 2019 American National Election Pilot Study  
+
+```{r}
+readRDS("anes.rds") -> anes 
+
+library(tidyverse)
+library(gt)
+library(gtExtras)
+library(summarytools)
+library(corrr)
+library(amerika)
+library(factoextra)
+library(ggrepel)
+
+# Get some summary statistics 
+anes %>% 
+  summarytools::dfSummary() %>% 
+  stview()
+
+anes %>% 
+  gt_plt_summary("ANES Data Summary") %>% 
+  gt_theme_538()
+
+# correlation and curse: correlation across all FTs
+## feeling toward Trump
+anes %>%
+  select(-democrat) %>% 
+  correlate(use = "pairwise.complete.obs",
+            method = "pearson",
+            quiet = TRUE) %>%
+  focus(Trump) %>%
+  mutate(rowname = reorder(term, Trump)) %>%
+  ggplot(aes(rowname, Trump)) +
+  geom_col() + 
+  coord_flip() + 
+  labs(y = "Feelings Toward Trump", 
+       x = "All Other Feeling Thermometers") +
+  theme_minimal() +
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17))
+
+
+## Network Visualization
+
+anes %>%
+  select(-democrat) %>% 
+  correlate(use = "pairwise.complete.obs",
+            method = "pearson",
+            quiet = TRUE) %>% 
+  network_plot(colors = c(amerika_palettes$Democrat[1], 
+                          amerika_palettes$Republican[1]),
+               curved = FALSE) 
+
+```
+
+#### PCA Visualization 
+
+```{r}
+
+# fit the model
+anes[,-36] %>%
+  scale() %>% 
+  prcomp() -> pca_fit 
+
+summary(pca_fit)
+
+
+# viz options
+variance <- tibble(
+  var = pca_fit$sdev^2,
+  var_exp = var / sum(var),
+  cum_var_exp = cumsum(var_exp)
+) %>%
+  mutate(pc = row_number())
+
+
+# PVE
+ggplot(variance, aes(pc, var_exp)) +
+  geom_point() +
+  geom_line() +
+  geom_label_repel(aes(label = pc), size = 4) +
+  labs(x = "Principal Component",
+       y = "PVE") +
+  theme_minimal() +
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17)) 
+
+# CPVE
+ggplot(variance, aes(pc, cum_var_exp)) +
+  geom_point() +
+  geom_line() +
+  geom_label_repel(aes(label = pc), size = 4) +
+  labs(x = "Principal Component",
+       y = "Cumulative PVE") + 
+  theme_minimal() +
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17)) 
+
+
+# viz via factoextra
+fviz_screeplot(pca_fit, main = "", addlabels = TRUE, choice = "variance")+
+  theme(text = element_text(size=15),
+        axis.text = element_text(size=17)) 
+fviz_screeplot(pca_fit, main = "", addlabels = TRUE, choice = "eigenvalue")+
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17))
+
+
+# biplot
+pca_fit %>% 
+  fviz_pca_biplot(label = "var",
+                  col.var = amerika_palettes$Republican[2],
+                  col.ind = amerika_palettes$Democrat[3]) +
+  labs(title = "") +
+  theme_minimal()+
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17))
+
+# feature loadings/contributions ("contrib")
+pca_fit %>% 
+  fviz_pca_var(col.var = "contrib") +
+  scale_color_gradient(high = amerika_palettes$Democrat[1], 
+                       low = amerika_palettes$Republican[1]) +
+  labs(color = "Contribution",
+       title = "") +
+  theme_minimal()+
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17))
+
+# custom, full viz
+anes %>% 
+  ggplot(aes(pca_fit$x[, 1], # `x` stores PC scores for all observations in the data
+             pca_fit$x[, 2], 
+             col = factor(democrat))) +
+  geom_point() +
+  stat_ellipse() +
+  scale_color_manual(values=c(amerika_palettes$Republican[1], 
+                              amerika_palettes$Democrat[1]),
+                     name="Party",
+                     breaks=c("0", "1"),
+                     labels=c("Non-Democrat", "Democrat")) +
+  labs(x = "Principal Component 1",
+       y = "Principal Component 2") +
+  theme_minimal()+
+  theme(axis.title = element_text(size=15),
+        axis.text = element_text(size=17),
+        legend.text = element_text(size=13),
+        legend.title = element_text(size=15))
+```
+
+```{r}
+library(umap)
+
+anes[,1:35] %>% 
+  umap(n_neighbors = 5,
+       metric = "euclidean",
+       n_epochs = 20) -> umap_fit_20 
+
+anes %>% 
+  mutate(First_Dimension = umap_fit_20$layout[,1],
+         Second_Dimension = umap_fit_20$layout[,2]) %>% 
+  gather(key = "Variable",
+         value = "Value",
+         c(-First_Dimension, -Second_Dimension, -democrat)) -> umap_fit_20
+
+ggplot(umap_fit_20, aes(First_Dimension, Second_Dimension, 
+                     col = factor(democrat))) + 
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values=c(amerika_palettes$Republican[1], 
+                              amerika_palettes$Democrat[1]),
+                     name="Democrat",
+                     breaks=c("0", 
+                              "1"),
+                     labels=c("No", 
+                              "Yes")) +
+  labs(title = " ",
+       subtitle = "Neighborhood size: 5; Epochs = 20",
+       x = "First Dimension",
+       y = "Second Dimension") +
+  theme_minimal()+
+  theme(text = element_text(size=15),
+        axis.text = element_text(size=17)) 
+
+
+anes[,1:35] %>% 
+  umap(n_neighbors = 5,
+       metric = "euclidean",
+       n_epochs = 500) -> umap_fit_500 
+
+umap_fit_500 <- anes %>% 
+  mutate(First_Dimension = umap_fit_500$layout[,1],
+         Second_Dimension = umap_fit_500$layout[,2]) %>% 
+  gather(key = "Variable",
+         value = "Value",
+         c(-First_Dimension, -Second_Dimension, -democrat))
+
+ggplot(umap_fit_500, aes(First_Dimension, Second_Dimension, 
+                     col = factor(democrat))) + 
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values=c(amerika_palettes$Republican[1], 
+                              amerika_palettes$Democrat[1]),
+                     name="Democrat",
+                     breaks=c("0", 
+                              "1"),
+                     labels=c("No", 
+                              "Yes")) +
+  labs(title = " ",
+       subtitle = "Neighborhood size: 5; Epochs = 500",
+       x = "First Dimension",
+       y = "Second Dimension") +
+  theme_minimal()+
+  theme(text = element_text(size=15),
+        axis.text = element_text(size=17)) 
+
+```
+
+
+```{r echo=TRUE}
+
+library(tictoc)
+
+# UMAP grid search
+{
+hyperparameters_umap <- expand.grid(n_neighbors = seq(5, 50, 10),
+                                    n_epochs    = seq(50, 450, 100))
+  tic()
+umap_full <- pmap(hyperparameters_umap, 
+                  umap, 
+                  d = anes[,1:35])
+  toc()
+} # ~ minutes
+
+grid_values_umap <- tibble(n_neighbors = rep(hyperparameters_umap$n_neighbors, each = 3165),
+                           n_epochs = rep(hyperparameters_umap$n_epochs, each = 3165),
+                           d1 = unlist(map(umap_full, ~ .$layout[, 1])),
+                           d2 = unlist(map(umap_full, ~ .$layout[, 2])))
+
+grid_values_umap %>%
+  ggplot(aes(d1, d2)) +
+  geom_point() +
+  facet_grid(n_neighbors ~ n_epochs,
+             scales = "fixed") +
+  labs(x = "First Dimension",
+       y = "Second Dimension",
+       caption = "Rows = Neighborhood Sizes\nColumns = Epochs") +
+  theme_minimal()
+
+
+```
+
